@@ -81,7 +81,7 @@ var Out = class {
 var D = new TextDecoder();
 var E = new TextEncoder();
 var RINGS = 3;
-function parse(buf, Q, tol) {
+function parse(buf, Q, tol, raw) {
   const out2 = [];
   for (const [f, , lb] of read(new Uint8Array(buf))) {
     if (f !== 3) continue;
@@ -104,18 +104,18 @@ function parse(buf, Q, tol) {
           if (type === 1 || !l || cur[l - 2] !== a || cur[l - 1] !== b) cur.push(a, b);
         }
       }
-      const id = type + "|" + t.join(), h = G.get(id) ?? { tags: [], type, lines: [] };
-      if (!G.has(id)) {
+      const id2 = type + "|" + t.join(), h = G.get(id2) ?? { tags: [], type, lines: [] };
+      if (!G.has(id2)) {
         for (let i = 0; i < t.length; i += 2) h.tags.push([keys[t[i]], vals[t[i + 1]]]);
-        G.set(id, h);
+        G.set(id2, h);
       }
       if (type === RINGS) {
-        let sg = 0, skip = false;
+        let sg2 = 0, skip = false;
         for (const r of lines) {
           while (r.length > 4 && r[0] === r[r.length - 2] && r[1] === r[r.length - 1]) r.length -= 2;
           const a = Math.sign(area(r)), bad = r.length < 6 || !a;
-          if (!sg && a) sg = a;
-          if (r === lines[0] || a === sg) skip = bad;
+          if (!sg2 && a) sg2 = a;
+          if (r === lines[0] || a === sg2) skip = bad;
           if (!bad && !skip) h.lines.push(r);
         }
       } else if (type === 1) for (const r of lines) {
@@ -127,7 +127,8 @@ function parse(buf, Q, tol) {
     }
     out2.push({ name, groups: [...G.values()].filter((g) => g.lines.length) });
   }
-  if (tol) thin(out2, Q, tol);
+  if (raw) out2.forEach(raw);
+  if (tol) thin(out2, Q, tol, !!raw);
   return out2;
 }
 var area = (r) => {
@@ -136,11 +137,12 @@ var area = (r) => {
   return s;
 };
 var COARSE = { transportation_name: 4, landcover: 3, landuse: 3, water: 2, waterway: 2, boundary: 2.5 };
-function thin(ls, Q, base) {
+var COARSE5 = { transportation_name: 0, landcover: 4.5, landuse: 4.5, water: 2.5, waterway: 2.5, boundary: 3.5 };
+function thin(ls, Q, base, flat = false) {
   for (const l of ls) {
-    const tol = base * (COARSE[l.name] ?? 1), road = l.name === "transportation", use = /* @__PURE__ */ new Map(), id = (x, y) => (x + Q) * 4 * Q + y + Q;
+    const tol = base * ((flat ? COARSE5 : COARSE)[l.name] ?? 1), road = l.name === "transportation", use = /* @__PURE__ */ new Map(), id2 = (x, y) => (x + Q) * 4 * Q + y + Q;
     if (road) for (const g of l.groups) for (const r of g.lines) for (let i = 0; i < r.length; i += 2) {
-      const k = id(r[i], r[i + 1]);
+      const k = id2(r[i], r[i + 1]);
       use.set(k, (use.get(k) ?? 0) + 1);
     }
     const off = (x, y) => x <= 0 || y <= 0 || x >= Q || y >= Q;
@@ -150,8 +152,8 @@ function thin(ls, Q, base) {
       keep[0] = keep[n - 1] = 1;
       for (let i = 0; i < n; i++) {
         const o2 = off(r[2 * i], r[2 * i + 1]);
-        if (road && use.get(id(r[2 * i], r[2 * i + 1])) > 1) keep[i] = 1;
-        if (i && o2 !== off(r[2 * i - 2], r[2 * i - 1])) keep[i] = keep[i - 1] = 1;
+        if (road && use.get(id2(r[2 * i], r[2 * i + 1])) > 1) keep[i] = 1;
+        if (i && !(flat && road) && o2 !== off(r[2 * i - 2], r[2 * i - 1])) keep[i] = keep[i - 1] = 1;
         if (poly && o2) keep[i] = 1;
       }
       const st = [];
@@ -183,14 +185,14 @@ function thin(ls, Q, base) {
     for (const g of l.groups) if (g.type === 2 && !g.tags.some((t) => t[0] === "brunnel")) {
       const at = /* @__PURE__ */ new Map();
       for (const r of g.lines) {
-        const k = id(r[0], r[1]);
+        const k = id2(r[0], r[1]);
         at.get(k)?.push(r) ?? at.set(k, [r]);
       }
       const dead = /* @__PURE__ */ new Set();
       for (const r of g.lines) {
         if (dead.has(r)) continue;
         for (let z = 0; z < 200; z++) {
-          const c = at.get(id(r[r.length - 2], r[r.length - 1]))?.find((q) => q !== r && !dead.has(q));
+          const c = at.get(id2(r[r.length - 2], r[r.length - 1]))?.find((q) => q !== r && !dead.has(q));
           if (!c) break;
           dead.add(c);
           for (let i = 2; i < c.length; i++) r.push(c[i]);
@@ -200,7 +202,7 @@ function thin(ls, Q, base) {
     }
   }
 }
-var order = (l, x, y) => {
+var order = (l, x, y, end = false) => {
   for (let i = 0; i < l.length; i++) {
     let b = i, rev = false, w = Infinity;
     for (let j = i; j < l.length && w; j++) {
@@ -224,66 +226,10 @@ var order = (l, x, y) => {
     }
     l[b] = l[i];
     l[i] = r;
-    x = r[0];
-    y = r[1];
+    x = end ? r[r.length - 2] : r[0];
+    y = end ? r[r.length - 1] : r[1];
   }
 };
-function encode(tiles) {
-  const S = [new Out(), new Out(), new Out(), new Out(), new Out()], T = /* @__PURE__ */ new Map(), strs = new Out(), str = (b) => {
-    const k = String.fromCharCode(...b);
-    let i = T.get(k);
-    if (i === void 0) {
-      T.set(k, i = T.size);
-      strs.v(b.length);
-      strs.raw(b);
-    }
-    return i;
-  };
-  for (const t of tiles) {
-    if (!t.b) {
-      S[0].v(0);
-      continue;
-    }
-    const ls = t.b.byteLength ? parse(t.b, t.q, t.tol).filter((l) => l.groups.length) : [];
-    S[0].v(ls.length + 1);
-    if (!ls.length) continue;
-    S[0].v(t.q);
-    for (const l of ls) {
-      S[0].v(str(E.encode(l.name)));
-      S[0].v(l.groups.length);
-      let px = 0, py = 0;
-      for (const g of l.groups) {
-        S[0].v(g.type + 4 * g.tags.length);
-        for (const [k, v] of g.tags) {
-          S[0].v(str(E.encode(k)));
-          S[0].v(str(v));
-        }
-        S[0].v(g.lines.length);
-        if (g.type !== RINGS) order(g.lines, px, py);
-        for (const r of g.lines) {
-          S[1].v(r.length / 2);
-          S[2].v(zag(r[0] - px));
-          S[2].v(zag(r[1] - py));
-          px = r[0];
-          py = r[1];
-          for (let i = 2; i < r.length; i += 2) {
-            S[3].v(zag(r[i] - r[i - 2]));
-            S[4].v(zag(r[i + 1] - r[i - 1]));
-          }
-        }
-      }
-    }
-  }
-  const o = new Out();
-  o.v(78);
-  o.v(4);
-  o.v(tiles.length);
-  o.v(strs.n);
-  for (const s of S) o.v(s.n);
-  o.raw(strs.end());
-  for (const s of S) o.raw(s.end());
-  return o.end().slice().buffer;
-}
 function decodeAll(buf, want = -1) {
   const res = [];
   const b = new Uint8Array(buf);
@@ -405,6 +351,655 @@ function decodeAll(buf, want = -1) {
   }
   return res;
 }
+var writeTiles = (ts) => ts.map((t) => {
+  if (!t) return void 0;
+  const out2 = new Out();
+  for (const l of t.ls) {
+    const feats = new Out(), nk = /* @__PURE__ */ new Map(), nv = /* @__PURE__ */ new Map();
+    for (const g of l.groups) {
+      const tg = new Out();
+      for (const [k, v] of g.tags) {
+        if (!nk.has(k)) nk.set(k, nk.size);
+        if (!nv.has(v)) nv.set(v, nv.size);
+        tg.v(nk.get(k));
+        tg.v(nv.get(v));
+      }
+      const geo = new Out();
+      let cx = 0, cy = 0;
+      for (const r of g.lines) {
+        const k = r.length / 2;
+        geo.v(g.type === 1 ? k * 8 + 1 : 9);
+        geo.v(zag(r[0] - cx));
+        geo.v(zag(r[1] - cy));
+        if (g.type !== 1 && k > 1) geo.v((k - 1) * 8 + 2);
+        for (let e = 2; e < r.length; e += 2) {
+          geo.v(zag(r[e] - r[e - 2]));
+          geo.v(zag(r[e + 1] - r[e - 1]));
+        }
+        if (g.type === RINGS) geo.v(15);
+        cx = r[r.length - 2];
+        cy = r[r.length - 1];
+      }
+      const f = new Out();
+      if (tg.n) {
+        f.v(18);
+        f.v(tg.n);
+        f.raw(tg.end());
+      }
+      f.v(24);
+      f.v(g.type);
+      f.v(34);
+      f.v(geo.n);
+      f.raw(geo.end());
+      feats.v(18);
+      feats.v(f.n);
+      feats.raw(f.end());
+    }
+    const y = new Out(), nm = E.encode(l.name);
+    y.v(120);
+    y.v(2);
+    y.v(10);
+    y.v(nm.length);
+    y.raw(nm);
+    y.raw(feats.end());
+    for (const k of nk.keys()) {
+      const b = E.encode(k);
+      y.v(26);
+      y.v(b.length);
+      y.raw(b);
+    }
+    for (const v of nv.keys()) {
+      y.v(34);
+      y.v(v.length);
+      y.raw(v);
+    }
+    y.v(40);
+    y.v(t.q);
+    out2.v(26);
+    out2.v(y.n);
+    out2.raw(y.end());
+  }
+  return out2.end().slice().buffer;
+});
+
+// src/rc.ts
+var TOP = 2 ** 24;
+var SQ = [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094];
+var SQT = new Int16Array(4096);
+var ST = new Int16Array(4096);
+for (let d = -2048; d < 2048; d++) {
+  const w = d & 127, i = (d >> 7) + 16;
+  SQT[d + 2048] = d < -2047 ? 1 : SQ[i] * (128 - w) + SQ[Math.min(32, i + 1)] * w + 64 >> 7;
+}
+{
+  let p = 0;
+  for (let x = -2047; x <= 2047; x++) {
+    const v = SQT[x + 2048];
+    for (let i = p; i <= v; i++) ST[i] = x;
+    p = Math.max(p, v + 1);
+  }
+  for (let i = p; i < 4096; i++) ST[i] = 2047;
+}
+var pool = null;
+var Coder = class {
+  /** src vorhanden: lesen, sonst schreiben. Der Speicher wird geteilt: immer nur ein Ablauf zur selben Zeit */
+  constructor(size, src2 = null, blank = true) {
+    this.src = src2;
+    const p = pool?.[0].length === size ? pool : pool = [new Uint16Array(size), new Uint16Array(size)];
+    this.a = p[0];
+    this.b = p[1];
+    if (blank) {
+      this.a.fill(32768);
+      this.b.fill(32768);
+    }
+    if (src2) for (let i = 0; i < 4; i++) this.code = this.code * 256 + this.next() >>> 0;
+  }
+  src;
+  a;
+  b;
+  w = new Int32Array(1024).fill(40960);
+  range = 4294967295;
+  low = 0;
+  cache = 0;
+  pend = 1;
+  code = 0;
+  p = 0;
+  out = new Uint8Array(4096);
+  n = 0;
+  /** Üben: Wahrscheinlichkeiten lernen, ohne etwas zu schreiben oder zu lesen */
+  dry = false;
+  next() {
+    return this.src[this.p++] ?? 0;
+  }
+  /** Gelernter Zustand, damit das Üben nur einmal je Sitzung nötig ist */
+  save() {
+    return [this.a.slice(), this.b.slice(), this.w.slice()];
+  }
+  load(s) {
+    this.a.set(s[0]);
+    this.b.set(s[1]);
+    this.w.set(s[2]);
+  }
+  /** Ein Bit mit Wahrscheinlichkeit p (von 4096) für 1 */
+  raw(p, v) {
+    if (this.dry) return v;
+    const bound = (this.range >>> 12) * p;
+    if (this.src) {
+      if (this.code < bound) {
+        v = 1;
+        this.range = bound;
+      } else {
+        v = 0;
+        this.code = this.code - bound >>> 0;
+        this.range = this.range - bound >>> 0;
+      }
+      while (this.range < TOP) {
+        this.code = (this.code << 8 | this.next()) >>> 0;
+        this.range = this.range << 8 >>> 0;
+      }
+    } else {
+      if (v) this.range = bound;
+      else {
+        this.low += bound;
+        this.range = this.range - bound >>> 0;
+      }
+      while (this.range < TOP) {
+        this.range = this.range << 8 >>> 0;
+        this.shift();
+      }
+    }
+    return v;
+  }
+  bit(c, v = 0) {
+    const a = this.a, b = this.b, x = a[c], y = b[c], p = x + y >>> 5;
+    v = this.raw(p < 48 ? 48 : p > 4048 ? 4048 : p, v);
+    if (v) {
+      a[c] = x + (65535 - x >> 4);
+      b[c] = y + (65535 - y >> 7);
+    } else {
+      a[c] = x - (x >> 4);
+      b[c] = y - (y >> 7);
+    }
+    return v;
+  }
+  learn(c, v) {
+    const a = this.a, b = this.b, x = a[c], y = b[c];
+    if (v) {
+      a[c] = x + (65535 - x >> 4);
+      b[c] = y + (65535 - y >> 6);
+    } else {
+      a[c] = x - (x >> 4);
+      b[c] = y - (y >> 6);
+    }
+  }
+  /** Mischt zwei Vorhersagen, s wählt den Satz Gewichte */
+  mix2(c, d, s, v = 0) {
+    const w = this.w, i = s * 2, x = ST[this.a[c] + this.b[c] >>> 5], y = ST[this.a[d] + this.b[d] >>> 5];
+    let z = w[i] * x + w[i + 1] * y >> 16;
+    z = z > 2047 ? 2047 : z < -2047 ? -2047 : z;
+    const p = SQT[z + 2048];
+    v = this.raw(p < 24 ? 24 : p > 4072 ? 4072 : p, v);
+    const e = ((v << 12) - p) * 6;
+    w[i] += x * e + 512 >> 10;
+    w[i + 1] += y * e + 512 >> 10;
+    this.learn(c, v);
+    this.learn(d, v);
+    return v;
+  }
+  /** Mischt drei Vorhersagen, für Texte */
+  mix3(c, d, f, s, v = 0) {
+    const w = this.w, i = 900 + s * 3, x = ST[this.a[c] + this.b[c] >>> 5], y = ST[this.a[d] + this.b[d] >>> 5], u = ST[this.a[f] + this.b[f] >>> 5];
+    let z = w[i] * x + w[i + 1] * y + w[i + 2] * u >> 16;
+    z = z > 2047 ? 2047 : z < -2047 ? -2047 : z;
+    const p = SQT[z + 2048];
+    v = this.raw(p < 24 ? 24 : p > 4072 ? 4072 : p, v);
+    const e = ((v << 12) - p) * 6;
+    w[i] += x * e + 512 >> 10;
+    w[i + 1] += y * e + 512 >> 10;
+    w[i + 2] += u * e + 512 >> 10;
+    this.learn(c, v);
+    this.learn(d, v);
+    this.learn(f, v);
+    return v;
+  }
+  put(x) {
+    if (this.n === this.out.length) {
+      const o = new Uint8Array(this.n * 2);
+      o.set(this.out);
+      this.out = o;
+    }
+    this.out[this.n++] = x;
+  }
+  shift() {
+    if (this.low < 4278190080 || this.low >= 2 ** 32) {
+      const c = this.low >= 2 ** 32 ? 1 : 0;
+      let x = this.cache;
+      do {
+        this.put(x + c & 255);
+        x = 255;
+      } while (--this.pend);
+      this.cache = Math.floor(this.low / TOP) & 255;
+    }
+    this.pend++;
+    this.low = this.low % TOP * 256;
+  }
+  end() {
+    for (let i = 0; i < 5; i++) this.shift();
+    return this.out.slice(1, this.n);
+  }
+  /** Bitbaum mit w Ebenen, belegt 2^w Plätze ab c */
+  tree(c, w, v = 0) {
+    let m = 1;
+    for (let i = w - 1; i >= 0; i--) m = m * 2 + this.bit(c + m, v >> i & 1);
+    return m - (1 << w);
+  }
+  /** Zahl ab 0: erst Länge, dann führende Bits mit Gedächtnis. Belegt NUM Plätze ab c */
+  num(c, v = 0) {
+    const w = this.tree(c, 5, v ? 32 - Math.clz32(v) : 0);
+    if (w < 2) return w;
+    let m = 1;
+    const top = Math.min(3, w - 1), base = c + 32 + Math.min(w, 12) * 8;
+    for (let i = 0; i < top; i++) m = m * 2 + this.bit(base + (m & 7), v >> w - 2 - i & 1);
+    for (let i = w - 2 - top; i >= 0; i--) m = m * 2 + this.bit(c + 136 + Math.min(i, 15), v >> i & 1);
+    return m;
+  }
+  /** Wie num, aus zwei Blickwinkeln vorhergesagt. Länge einstellig hochgezählt, das braucht weniger Schritte */
+  num2(a, b, v = 0) {
+    const w0 = v ? 32 - Math.clz32(v) : 0;
+    let m = 1;
+    for (let i = 3; i >= 0; i--) m = m * 2 + this.mix2(a + m, b + m, 16 + m, w0 >> i & 1);
+    const w = m - 16;
+    if (w < 2) return w;
+    m = 1;
+    const top = Math.min(3, w - 1), o = 32 + Math.min(w, 12) * 8;
+    for (let i = 0; i < top; i++) m = m * 2 + this.mix2(a + o + (m & 7), b + o + (m & 7), 64 + (m & 7), v >> w - 2 - i & 1);
+    for (let i = w - 2 - top; i >= 0; i--) m = m * 2 + this.bit(a + 136 + Math.min(i, 15), v >> i & 1);
+    return m;
+  }
+};
+var NUM = 152;
+
+// src/codec5.ts
+var D2 = new TextDecoder();
+var E2 = new TextEncoder();
+var RINGS2 = 3;
+var CL = { transportation: 0, transportation_name: 1, water: 2, waterway: 3, landcover: 4, landuse: 5, boundary: 6 };
+var bl = (n) => n ? 32 - Math.clz32(Math.abs(n)) : 0;
+var sg = (n) => n > 0 ? 2 : n < 0 ? 1 : 0;
+var id = (x, y) => (x + 8192) * 65536 + y + 8192;
+function clip(r, Q) {
+  const out2 = [];
+  let cur = [];
+  const flush = () => {
+    if (cur.length > 2) out2.push(cur);
+    cur = [];
+  };
+  for (let i = 2; i < r.length; i += 2) {
+    const ax = r[i - 2], ay = r[i - 1], bx = r[i], by = r[i + 1], dx = bx - ax, dy = by - ay;
+    let t0 = 0, t1 = 1, ok = true;
+    for (const [q, w] of [[-dx, ax], [dx, Q - ax], [-dy, ay], [dy, Q - ay]]) if (!q) {
+      if (w < 0) ok = false;
+    } else {
+      const t = w / q;
+      if (q < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+    }
+    if (!ok || t0 >= t1) {
+      flush();
+      continue;
+    }
+    const at = (t, e) => t === e ? e ? [bx, by] : [ax, ay] : [Math.round(ax + t * dx), Math.round(ay + t * dy)], [px, py] = at(t0, 0), [sx, sy] = at(t1, 1);
+    if (!cur.length || cur[cur.length - 2] !== px || cur[cur.length - 1] !== py) {
+      flush();
+      cur = [px, py];
+    }
+    if (sx !== px || sy !== py) cur.push(sx, sy);
+    if (t1 < 1) flush();
+  }
+  flush();
+  return out2;
+}
+var area2 = (r) => {
+  let s = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) s += r[j] * r[i + 1] - r[i] * r[j + 1];
+  return Math.abs(s) / 2;
+};
+var TINY = { landcover: 160, landuse: 160, water: 14 };
+function prepare(t, i, block) {
+  if (!t.b?.byteLength) return { q: t.q, ls: [] };
+  const names = {}, ls = parse(t.b, t.q, t.tol, (l) => {
+    if (block && i) {
+      for (const g of l.groups) if (g.type === 2) g.lines = g.lines.flatMap((r) => clip(r, t.q));
+    }
+    if (l.name === "transportation_name") l.groups.forEach((g, n) => {
+      names[n] = g.lines.map((r) => [...r]);
+    });
+  }).map((l) => {
+    if (l.name === "transportation") l.groups = l.groups.filter((g) => g.type === 2);
+    return l;
+  }).filter((l) => !(block && !i && /^(transportation|water|waterway)$/.test(l.name)));
+  for (const l of ls) for (const g of l.groups) if (g.type === RINGS2 && TINY[l.name]) {
+    const big = [];
+    let skip = false, first = true;
+    for (const r of g.lines) {
+      const outer = first || sign(r) === sign(g.lines[0]);
+      first = false;
+      if (outer) skip = area2(r) < TINY[l.name];
+      if (!skip && (outer || area2(r) >= TINY[l.name])) big.push(r);
+    }
+    g.lines = big;
+  }
+  const road = ls.find((l) => l.name === "transportation"), nm = ls.find((l) => l.name === "transportation_name");
+  if (road && nm) {
+    const V = /* @__PURE__ */ new Set();
+    for (const g of road.groups) if (g.type === 2) for (const r of g.lines) for (let j = 0; j < r.length; j += 2) V.add(id(r[j], r[j + 1]));
+    nm.groups.forEach((g, n) => {
+      const src2 = names[n];
+      if (!src2) return;
+      const o = [];
+      for (const r of src2) {
+        const k = [];
+        for (let j = 0; j < r.length; j += 2) if (V.has(id(r[j], r[j + 1])) && !(k[k.length - 2] === r[j] && k[k.length - 1] === r[j + 1])) k.push(r[j], r[j + 1]);
+        if (k.length > 2) o.push(k);
+      }
+      if (o.length) g.lines = chain(o);
+    });
+  }
+  for (const l of ls) l.groups = l.groups.filter((g) => g.lines.length);
+  return { q: t.q, ls: ls.filter((l) => l.groups.length) };
+}
+var sign = (r) => {
+  let s = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) s += r[j] * r[i + 1] - r[i] * r[j + 1];
+  return Math.sign(s);
+};
+var chain = (ls) => {
+  const at = /* @__PURE__ */ new Map();
+  for (const r of ls) {
+    const k = id(r[0], r[1]);
+    at.get(k)?.push(r) ?? at.set(k, [r]);
+  }
+  const dead = /* @__PURE__ */ new Set();
+  for (const r of ls) {
+    if (dead.has(r)) continue;
+    for (let z = 0; z < 200; z++) {
+      const c = at.get(id(r[r.length - 2], r[r.length - 1]))?.find((q) => q !== r && !dead.has(q));
+      if (!c) break;
+      dead.add(c);
+      for (let i = 2; i < c.length; i++) r.push(c[i]);
+    }
+  }
+  return ls.filter((r) => !dead.has(r));
+};
+var PRIME = "Hauptstra\xDFe|Bahnhofstra\xDFe|Am |Auf der |An der |In der |Im |Zum |Zur |Alte |Stra\xDFe|weg|platz|allee|ring|gasse|Rue de la |Rue du |Chemin de |Route de |Avenue |Via |Via della |Strada |Calle |Carretera |Camino |Rua |ulica |Street|Road|Lane|Close|Drive|v\xE4gen|gatan|veien|straat|laan|vej|utca|Dorfstra\xDFe|Schulstra\xDFe|Gartenstra\xDFe|Kirchweg|bach|berg|Waldweg";
+var LY = 8;
+var S1 = 0;
+var S2 = S1 + 65536;
+var S3 = S2 + 2 ** 17;
+var C0 = S3 + 2 ** 17;
+var PX = C0 + NUM * 560;
+var PY = PX + LY * 81 * NUM;
+var SG = PY + LY * 12 * 9 * NUM;
+var QX = SG + 4096;
+var QY = QX + LY * 17 * 4 * NUM;
+var SIZE = QY + LY * 17 * 24 * NUM;
+var sec = (x, y) => {
+  const a = Math.abs(x), b = Math.abs(y);
+  if (!a && !b) return 16;
+  const s = a > b ? b * 5 < a ? 0 : b * 3 < a * 2 ? 1 : 2 : a * 5 < b ? 4 : 3;
+  const q = x >= 0 ? y >= 0 ? s : 16 - s : y >= 0 ? 8 - s : 8 + s;
+  return q & 15;
+};
+var warm = null;
+var Flow = class {
+  constructor(src2, enc) {
+    this.enc = enc;
+    this.c = new Coder(SIZE, src2, !warm);
+  }
+  enc;
+  c;
+  dict = [];
+  idx = /* @__PURE__ */ new Map();
+  h = [0, 0, 0];
+  byte(v) {
+    const c = this.c, [a, b, d] = this.h, k2 = S2 + ((a * 2533 + b * 15739 + 77 & 511) << 8), k3 = S3 + ((a * 7989 + b * 1715 + d * 11421 + 13 & 511) << 8);
+    let m = 1;
+    for (let i = 7; i >= 0; i--) m = m * 2 + c.mix3(S1 + (a << 8) + m, k2 + m, k3 + m, i, v >> i & 1);
+    this.h = [m & 255, a, b];
+    return m & 255;
+  }
+  str(b) {
+    const n = this.c.num(C0, b?.length ?? 0), o = b ?? new Uint8Array(n);
+    this.h = [0, 0, 0];
+    for (let i = 0; i < n; i++) o[i] = this.byte(o[i]);
+    return o;
+  }
+  num(k, v = 0) {
+    return this.c.num(C0 + NUM * k, v);
+  }
+  word(k, b) {
+    let i = 0;
+    if (b) {
+      const p = this.idx.get(String.fromCharCode(...b));
+      i = p === void 0 ? 0 : this.dict.length - p;
+    }
+    i = this.num(k, i);
+    if (i) return this.dict[this.dict.length - i];
+    const w = this.str(b);
+    this.idx.set(String.fromCharCode(...w), this.dict.length);
+    this.dict.push(w);
+    return w;
+  }
+  run(tiles) {
+    const { c, enc } = this, n = this.num(1, tiles.length);
+    for (let t = 0; t < n; t++) {
+      const T = tiles[t];
+      if (!this.num(2, T ? 1 : 0)) {
+        tiles[t] = void 0;
+        continue;
+      }
+      const q = this.num(3, T?.q), nl = this.num(4, T?.ls.length), ls = enc ? T.ls : [];
+      if (!enc) tiles[t] = { q, ls };
+      const VX = [], VY = [], at = /* @__PURE__ */ new Map(), next = /* @__PURE__ */ new Map(), see = (x, y) => {
+        at.set(id(x, y), VX.length);
+        VX.push(x);
+        VY.push(y);
+      }, join3 = (a, b) => {
+        const l = next.get(a);
+        if (!l) next.set(a, [b]);
+        else if (!l.includes(b)) l.push(b);
+      };
+      for (let l = 0; l < nl; l++) {
+        const L = enc ? ls[l] : { name: "", groups: [] }, nm = D2.decode(this.word(5, enc ? E2.encode(L.name) : void 0));
+        if (!enc) {
+          L.name = nm;
+          ls.push(L);
+        }
+        const k = CL[nm] ?? 7, ng = this.num(10 + k, L.groups.length);
+        let px = 0, py = 0;
+        for (let g = 0; g < ng; g++) {
+          const G = enc ? L.groups[g] : { tags: [], type: 0, lines: [] };
+          if (!enc) L.groups.push(G);
+          G.type = c.tree(C0 + NUM * (20 + k), 2, G.type);
+          const nt = this.num(30 + k, G.tags.length);
+          for (let i = 0; i < nt; i++) {
+            const a = this.word(40 + Math.min(i, 7) + 8 * k, enc ? E2.encode(G.tags[i][0]) : void 0), v = this.word(110 + Math.min(i, 7) + 8 * k, enc ? G.tags[i][1] : void 0);
+            if (!enc) G.tags.push([D2.decode(a), v]);
+          }
+          if (enc && G.type !== RINGS2) order(G.lines, px, py, true);
+          const nn = this.num(180 + k * 4 + G.type, G.lines.length), roads = k < 2 && G.type === 2, y0 = k * 4 + G.type;
+          for (let j = 0; j < nn; j++) {
+            const r = enc ? G.lines[j] : [];
+            if (!enc) G.lines.push(r);
+            const np = this.num(220 + y0, r.length / 2);
+            let x = px, y = py, ox = 0, oy = 0;
+            let ref = 0;
+            if (roads) {
+              if (enc) {
+                const p = at.get(id(r[0], r[1]));
+                if (p !== void 0) {
+                  const back = VX.length - p, far = bl(r[0] - x) + bl(r[1] - y);
+                  if (bl(back) < far + (far > 6 ? 2 : 0)) ref = back;
+                }
+              }
+              if (c.bit(C0 + NUM * 300 + k, ref ? 1 : 0)) {
+                ref = this.num(302 + k, ref);
+                x = VX[VX.length - ref];
+                y = VY[VX.length - ref];
+              }
+            }
+            if (!ref) {
+              const dx = enc ? r[0] - x : 0, dy = enc ? r[1] - y : 0;
+              let ax = this.num(260 + y0, Math.abs(dx));
+              if (ax && c.bit(C0 + NUM * 304 + k * 2, dx < 0 ? 1 : 0)) ax = -ax;
+              let ay = this.num(320 + Math.min(bl(ax), 9) + 10 * k, Math.abs(dy));
+              if (ay && c.bit(C0 + NUM * 304 + 20 + k * 2, dy < 0 ? 1 : 0)) ay = -ay;
+              x += ax;
+              y += ay;
+            }
+            if (!enc) r.push(x, y);
+            let here = roads ? k ? id(x, y) : (see(x, y), id(x, y)) : 0, from = -1;
+            for (let i = 1; i < np; i++) {
+              let nx = enc ? r[2 * i] : 0, ny = enc ? r[2 * i + 1] : 0, done = false;
+              if (k === 1 && roads) {
+                const l2 = (next.get(here) ?? []).filter((z) => z !== from), dir = (z) => {
+                  const zx = Math.floor(z / 65536) - 8192 - x, zy = z % 65536 - 8192 - y;
+                  return i > 1 ? zx * ox + zy * oy : 0;
+                }, sq = (z) => {
+                  const zx = Math.floor(z / 65536) - 8192 - x, zy = z % 65536 - 8192 - y;
+                  return zx * zx + zy * zy;
+                };
+                if (l2.length) {
+                  if (l2.length > 1 && i > 1) l2.sort((a, b) => {
+                    const A = dir(a), B = dir(b), p = Math.sign(A) * A * A * sq(b), w2 = Math.sign(B) * B * B * sq(a);
+                    return w2 - p || a - b;
+                  });
+                  const m = Math.min(l2.length, 7);
+                  let w = enc ? l2.indexOf(id(nx, ny)) : 0;
+                  if (w < 0 || w >= m) w = m;
+                  let z = 0;
+                  while (z < m && !c.bit(C0 + NUM * 306 + m * 8 + z + (i > 1 ? 64 : 0), w === z ? 1 : 0)) z++;
+                  if (z < m) {
+                    done = true;
+                    nx = Math.floor(l2[z] / 65536) - 8192;
+                    ny = l2[z] % 65536 - 8192;
+                  }
+                }
+              }
+              if (!done) {
+                const dx = nx - x, dy = ny - y, bx = Math.min(8, bl(ox)), by = Math.min(8, bl(oy)), s = k * 9 + sg(ox) * 3 + sg(oy), d = i > 1 ? sec(ox, oy) : 16, z = k * 17 + d, len = Math.min(3, Math.max(0, bl(Math.abs(ox) + Math.abs(oy)) - 3));
+                let ax = c.num2(PX + (k * 81 + (i > 1 ? bx * 9 + by : 0)) * NUM, QX + (z * 4 + len) * NUM, Math.abs(dx));
+                if (ax && c.mix2(SG + s * 2, SG + 512 + z * 2, 200, dx < 0 ? 1 : 0)) ax = -ax;
+                const e = Math.min(11, bl(ax)) * 2 + (ax < 0 ? 1 : 0);
+                let ay = c.num2(PY + ((k * 12 + (e >> 1)) * 9 + (i > 1 ? by : 0)) * NUM, QY + (z * 24 + e) * NUM, Math.abs(dy));
+                if (ay && c.mix2(SG + 160 + s * 3 + sg(ax), SG + 1024 + z * 3 + sg(ax), 201, dy < 0 ? 1 : 0)) ay = -ay;
+                nx = x + ax;
+                ny = y + ay;
+              }
+              if (!enc) r.push(nx, ny);
+              ox = nx - x;
+              oy = ny - y;
+              x = nx;
+              y = ny;
+              if (roads) {
+                const z = id(x, y);
+                if (!k) {
+                  see(x, y);
+                  join3(here, z);
+                  join3(z, here);
+                }
+                from = here;
+                here = z;
+              }
+            }
+            px = x;
+            py = y;
+          }
+        }
+      }
+    }
+  }
+};
+var KEYS = "class|subclass|brunnel|layer|access|foot|bicycle|surface|name|admin_level|ele|transportation|transportation_name|water|waterway|landcover|landuse|place|boundary|mountain_peak|water_name";
+var VALS = "path|track|minor|service|primary|secondary|tertiary|trunk|motorway|rail|footway|steps|cycleway|pedestrian|bridleway|corridor|living_street|bridge|tunnel|ford|paved|unpaved|no|yes|private|designated|permissive|destination|wood|forest|wetland|residential|commercial|industrial|retail|city|town|village|hamlet|suburb|quarter|neighbourhood";
+var begin = (src2, enc) => {
+  const f = new Flow(src2, enc);
+  if (warm) {
+    f.c.load(warm.s);
+    f.dict = [...warm.d];
+    f.idx = new Map(warm.i);
+    return f;
+  }
+  const val = (w) => {
+    const b = E2.encode(w), o = new Uint8Array(b.length + 2);
+    o[0] = 10;
+    o[1] = b.length;
+    o.set(b, 2);
+    return o;
+  }, add = (w) => {
+    const k = String.fromCharCode(...w);
+    if (!f.idx.has(k)) {
+      f.idx.set(k, f.dict.length);
+      f.dict.push(w);
+    }
+  };
+  KEYS.split("|").forEach((w) => add(E2.encode(w)));
+  VALS.split("|").forEach((w) => add(val(w)));
+  f.c.dry = true;
+  for (let n = 0; n < 2; n++) for (const w of PRIME.split("|")) f.str(val(w));
+  f.c.dry = false;
+  warm = { s: f.c.save(), d: [...f.dict], i: new Map(f.idx) };
+  return f;
+};
+function encode5(ts) {
+  const block = ts.length === 17, f = begin(null, true);
+  f.run(ts.map((t, i) => t.b ? prepare(t, i, block) : void 0));
+  const b = f.c.end(), o = new Uint8Array(b.length + 2);
+  o[0] = 78;
+  o[1] = 5;
+  o.set(b, 2);
+  return o;
+}
+var is5 = (b) => b[0] === 78 && b[1] === 5;
+function middle(t) {
+  const by = /* @__PURE__ */ new Map();
+  for (let i = 1; i < 17; i++) {
+    const T = t[i];
+    if (!T) continue;
+    const ox = i - 1 >> 2, oy = i - 1 & 3, k = 1 / 4, w = T.q / 4;
+    for (const l of T.ls) {
+      if (!/^(transportation|water|waterway)$/.test(l.name)) continue;
+      let G = by.get(l.name);
+      if (!G) by.set(l.name, G = /* @__PURE__ */ new Map());
+      for (const g of l.groups) {
+        if (l.name === "transportation" && g.tags.some((x) => x[0] === "subclass" && /^(footway|steps|corridor|platform)$/.test(D2.decode(x[1].subarray(2))))) continue;
+        const id2 = g.type + g.tags.map((x) => x[0] + "=" + D2.decode(x[1])).join(), h = G.get(id2) ?? { tags: g.tags, type: g.type, lines: [] };
+        G.set(id2, h);
+        for (const r of g.lines) {
+          const o = [];
+          for (let j = 0; j < r.length; j += 2) {
+            const x = Math.round(r[j] * k + ox * w), y = Math.round(r[j + 1] * k + oy * w), n = o.length;
+            if (!n || o[n - 2] !== x || o[n - 1] !== y) o.push(x, y);
+          }
+          if (g.type === RINGS2 ? o.length > 5 && area2(o) > 0 : o.length > 2) h.lines.push(o);
+        }
+      }
+    }
+  }
+  const q = t.find((x) => x)?.q ?? 1024, ls = [...by].map(([name, G]) => ({ name, groups: [...G.values()].filter((g) => g.lines.length) }));
+  thin(ls, q, 1.2, true);
+  return ls.filter((l) => l.groups.length);
+}
+function decode5(b) {
+  const f = begin(b.subarray(2), false), t = [];
+  f.run(t);
+  if (t.length !== 17) return writeTiles(t);
+  const out2 = writeTiles(t);
+  let mid;
+  Object.defineProperty(out2, 0, { enumerable: true, configurable: true, get: () => mid ??= writeTiles([{ q: t[0]?.q ?? 1024, ls: [...t[0]?.ls ?? [], ...middle(t)] }])[0] });
+  return out2;
+}
+var openMap = (b) => is5(new Uint8Array(b, 0, 2)) ? decode5(new Uint8Array(b)) : decodeAll(b);
 
 // src/grid.ts
 var X = (lon, z) => Math.max(0, Math.min(2 ** z - 1, Math.floor((lon + 180) / 360 * 2 ** z)));
@@ -471,8 +1066,8 @@ var HESSEN = [[9.5, 51.63], [9.63, 51.64], [9.69, 51.58], [9.59, 51.52], [9.64, 
 
 // src/lands.ts
 var LAND = [{ id: "he", name: "Hessen", rings: [HESSEN] }, ...lands_default.trim().split("\n").map((l) => {
-  const [id, name, r] = l.split("|");
-  return { id, name, rings: r.split("/").map((s) => {
+  const [id2, name, r] = l.split("|");
+  return { id: id2, name, rings: r.split("/").map((s) => {
     const n = s.split(" ").map(Number), o = [];
     let x = 0, y = 0;
     for (let i = 0; i < n.length; i += 2) o.push([(x += n[i]) / 100, (y += n[i + 1]) / 100]);
@@ -947,10 +1542,10 @@ function classifyRings(rings2) {
   const polygons = [];
   let polygon, ccw;
   for (let i = 0; i < len; i++) {
-    const area2 = signedArea(rings2[i]);
-    if (area2 === 0) continue;
-    if (ccw === void 0) ccw = area2 < 0;
-    if (ccw === area2 < 0) {
+    const area3 = signedArea(rings2[i]);
+    if (area3 === 0) continue;
+    if (ccw === void 0) ccw = area3 < 0;
+    if (ccw === area3 < 0) {
       if (polygon) polygons.push(polygon);
       polygon = [rings2[i]];
     } else if (polygon) {
@@ -1406,15 +2001,15 @@ var drop = (z) => z >= 13 ? ["landcover", "landuse", "boundary"] : z <= 8 ? ["la
 var COARSE2 = { transportation: ["motorway", "trunk", "primary"], place: ["city", "town"] };
 function slim(buf, z = 14) {
   const no = drop(z);
-  const D2 = new TextDecoder(), E2 = new TextEncoder(), out2 = [];
+  const D3 = new TextDecoder(), E3 = new TextEncoder(), out2 = [];
   for (const [f, , lb] of read2(new Uint8Array(buf))) {
     if (f !== 3) continue;
-    const L = read2(lb), name = D2.decode(L.find((x) => x[0] === 1)[2]), K = Object.hasOwn(KEEP, name) ? KEEP[name] : null;
+    const L = read2(lb), name = D3.decode(L.find((x) => x[0] === 1)[2]), K = Object.hasOwn(KEEP, name) ? KEEP[name] : null;
     if (!K || no.includes(name)) continue;
-    const keys = L.filter((x) => x[0] === 3).map((x) => D2.decode(x[2])), vals = L.filter((x) => x[0] === 4).map((x) => x[2]), str = (i) => {
+    const keys = L.filter((x) => x[0] === 3).map((x) => D3.decode(x[2])), vals = L.filter((x) => x[0] === 4).map((x) => x[2]), str = (i) => {
       if (vals[i] === void 0) return "";
       const v = read2(vals[i])[0];
-      return v && v[0] === 1 ? D2.decode(v[2]) : "";
+      return v && v[0] === 1 ? D3.decode(v[2]) : "";
     };
     const nk = /* @__PURE__ */ new Map(), nv = /* @__PURE__ */ new Map(), feats = [];
     for (const [g, , fb] of L) {
@@ -1445,7 +2040,7 @@ function slim(buf, z = 14) {
     }
     if (!feats.length) continue;
     const ex = L.find((x) => x[0] === 5);
-    out2.push(put(3, 2, join([put(15, 0, 2), put(1, 2, E2.encode(name)), ...feats, ...[...nk.keys()].map((k) => put(3, 2, E2.encode(k))), ...[...nv.values()].map((v) => put(4, 2, v[1])), ...ex ? [put(5, 0, ex[2])] : []])));
+    out2.push(put(3, 2, join([put(15, 0, 2), put(1, 2, E3.encode(name)), ...feats, ...[...nk.keys()].map((k) => put(3, 2, E3.encode(k))), ...[...nv.values()].map((v) => put(4, 2, v[1])), ...ex ? [put(5, 0, ex[2])] : []])));
   }
   const r = join(out2);
   return r.buffer;
@@ -1528,7 +2123,7 @@ var many = async (l, n, f) => {
 };
 var lowTile = async (k) => {
   const b = slim(await net(k), parseInt(k));
-  return [k, gz(encode([{ b, q: 1024, tol: TOL.low }]))];
+  return [k, encode5([{ b, q: 1024, tol: TOL.low }])];
 };
 if (src === "verzeichnis") {
   const size = (d) => existsSync(d) ? readdirSync(d, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(`${d}/${f.name}`) : statSync(`${d}/${f.name}`).size), 0) : 0, order2 = land === "de" ? [] : land.split(","), limit = Number(process.env.GRENZE ?? 96e7);
@@ -1547,7 +2142,7 @@ if (src === "verzeichnis") {
     lands.push(e);
     console.log(`${e.name}: ${e.mb} MB Felder, ${e.low} MB \xDCbersicht, ${e.cells} Felder`);
   }
-  writeFileSync(`${out}/v2/catalog.json`, JSON.stringify({ v: 1, eu, lands: lands.sort((a, b) => a.name.localeCompare(b.name, "de")) }));
+  writeFileSync(`${out}/v2/catalog.json`, JSON.stringify({ v: 2, eu, lands: lands.sort((a, b) => a.name.localeCompare(b.name, "de")) }));
   console.log("Seite gesamt:", sum / 1e6, "MB");
   if (!lands.length) throw new Error("Keine L\xE4nder");
 } else if (src === "europa") {
@@ -1607,9 +2202,9 @@ if (src === "verzeichnis") {
         if (j && b2.byteLength) for (const s of pois(b2, t[j])) spots.push([s.k, s.n, s.lat, s.lon]);
       });
       if (!raw.some((b2) => b2.byteLength)) empty++;
-      const b = encode(raw.map((r, j) => ({ b: slim(r, j ? 14 : 12), q: 1024, tol: j ? TOL.fine : TOL.mid }))), d = decodeAll(b);
+      const b = encode5(raw.map((r, j) => ({ b: slim(r, j ? 14 : 12), q: 1024, tol: j ? TOL.fine : TOL.mid }))), d = openMap(ab(b));
       for (let j = 0; j < 17; j++) if (!d[j]) throw new Error(`Feld ${c.k} nicht lesbar`);
-      data[packOf(c.k).i - 2] = gz(b);
+      data[packOf(c.k).i - 2] = b;
     }
     const sp = spots.length ? gz(new TextEncoder().encode(JSON.stringify(spots))) : new Uint8Array(), parts = [low, sp, ...data];
     res[p] = parts.map((x) => x.length);
@@ -1632,7 +2227,7 @@ if (src === "verzeichnis") {
   })));
   const base = box(await many(over(), 4, lowTile));
   writeFileSync(`${out}/base.bin`, base);
-  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 1, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), b: Date.now().toString(36), base: base.length, packs, ...de ? {} : { rings } };
+  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 2, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), b: Date.now().toString(36), base: base.length, packs, ...de ? {} : { rings } };
   writeFileSync(`${out}/index.json`, JSON.stringify(ix));
   const mb = (f) => Math.round(Object.values(packs).reduce((s, l) => s + f(l), 0) / 1e5) / 10, sum = { pakete: Object.keys(packs).length, uebersichtMB: Math.round((mb((l) => l[0]) + base.length / 1e6) * 10) / 10, felderMB: mb((l) => l.slice(2).reduce((s, x) => s + x, 0)), randfelder: rs.reduce((s, r) => s + r.edges, 0), leer: rs.reduce((s, r) => s + r.empty, 0), minuten: Math.round((Date.now() - t0) / 6e3) / 10 };
   console.log(sum);
