@@ -1,0 +1,72 @@
+name: Karten packen
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [build.mjs, welt.json, .github/workflows/karten.yml]
+  schedule:
+    - cron: "17 2 3 */3 *"
+permissions:
+  contents: read
+concurrency:
+  group: karten
+  cancel-in-progress: true
+jobs:
+  land:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - { id: fr, area: france }
+          - { id: it, area: italy }
+          - { id: es, area: spain }
+          - { id: pt, area: portugal }
+          - { id: mt, area: malta }
+          - { id: si, area: slovenia }
+          - { id: hr, area: croatia }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 25 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Platz schaffen
+        if: contains(fromJSON('["de","fr","it","gb","pl","es","no","se"]'), matrix.id)
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h /
+      - name: Aus OpenStreetMap berechnen
+        run: |
+          curl -fsSL --retry 5 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/download/v0.11.2/planetiler.jar
+          for i in 1 2 3 4; do java -Xmx11g -jar planetiler.jar --download --area=${{ matrix.area }} --output=data/karte.mbtiles --minzoom=12 --maxzoom=14 --only-layers=water,waterway,landcover,landuse,transportation,transportation_name,water_name,place,mountain_peak,boundary,poi --languages=de --nodemap-type=sparsearray --storage=mmap && break; [ $i = 4 ] && exit 1; echo "Neuer Versuch"; sleep $((i * 60)); done
+          rm -rf data/sources data/tmp; ls -la data
+      - name: Für NOMAD packen
+        run: |
+          if [ "${{ matrix.id }}" = de ]; then D=site/v1; else D=site/v2/${{ matrix.id }}; fi
+          node build.mjs data/karte.mbtiles $D ${{ matrix.id }}
+          du -sh site
+      - uses: actions/upload-artifact@v4
+        with: { name: "land-${{ matrix.id }}", path: site, retention-days: 3, compression-level: 0 }
+  veroeffentlichen:
+    needs: [land]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { pattern: land-*, path: site, merge-multiple: true }
+      - run: cp README.md site/ && node build.mjs verzeichnis site fr,it,es,pt,mt,si,hr
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
