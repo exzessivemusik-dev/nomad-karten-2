@@ -2,10 +2,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { availableParallelism } from "node:os";
+import { tmpdir } from "node:os";
+import { join as join2 } from "node:path";
 
 // src/codec.ts
+var TOL = { fine: 1.54, mid: 1.75, low: 1.75 };
 function read(b) {
   const o = [];
   let p = 0;
@@ -115,7 +118,12 @@ function parse(buf, Q, tol) {
           if (r === lines[0] || a === sg) skip = bad;
           if (!bad && !skip) h.lines.push(r);
         }
-      } else for (const r of lines) if (type === 1 || r.length > 2) h.lines.push(r);
+      } else if (type === 1) for (const r of lines) {
+        const o = [];
+        for (let i = 0; i < r.length; i += 2) if (r[i] >= 0 && r[i + 1] >= 0 && r[i] < Q && r[i + 1] < Q) o.push(r[i], r[i + 1]);
+        if (o.length) h.lines.push(o);
+      }
+      else for (const r of lines) if (r.length > 2) h.lines.push(r);
     }
     out2.push({ name, groups: [...G.values()].filter((g) => g.lines.length) });
   }
@@ -127,7 +135,7 @@ var area = (r) => {
   for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) s += r[j] * r[i + 1] - r[i] * r[j + 1];
   return s;
 };
-var COARSE = { transportation_name: 2.4, landcover: 2, landuse: 2, water: 1.4, waterway: 1.5, boundary: 1.6 };
+var COARSE = { transportation_name: 4, landcover: 3, landuse: 3, water: 2, waterway: 2, boundary: 2.5 };
 function thin(ls, Q, base) {
   for (const l of ls) {
     const tol = base * (COARSE[l.name] ?? 1), road = l.name === "transportation", use = /* @__PURE__ */ new Map(), id = (x, y) => (x + Q) * 4 * Q + y + Q;
@@ -192,6 +200,34 @@ function thin(ls, Q, base) {
     }
   }
 }
+var order = (l, x, y) => {
+  for (let i = 0; i < l.length; i++) {
+    let b = i, rev = false, w = Infinity;
+    for (let j = i; j < l.length && w; j++) {
+      const r2 = l[j], n = r2.length, d = Math.abs(r2[0] - x) + Math.abs(r2[1] - y), e = n > 2 ? Math.abs(r2[n - 2] - x) + Math.abs(r2[n - 1] - y) : Infinity;
+      if (d < w) {
+        w = d;
+        b = j;
+        rev = false;
+      }
+      if (e < w) {
+        w = e;
+        b = j;
+        rev = true;
+      }
+    }
+    let r = l[b];
+    if (rev) {
+      const o = [];
+      for (let k = r.length - 2; k >= 0; k -= 2) o.push(r[k], r[k + 1]);
+      r = o;
+    }
+    l[b] = l[i];
+    l[i] = r;
+    x = r[0];
+    y = r[1];
+  }
+};
 function encode(tiles) {
   const S = [new Out(), new Out(), new Out(), new Out(), new Out()], T = /* @__PURE__ */ new Map(), strs = new Out(), str = (b) => {
     const k = String.fromCharCode(...b);
@@ -223,7 +259,7 @@ function encode(tiles) {
           S[0].v(str(v));
         }
         S[0].v(g.lines.length);
-        if (g.type === 2) g.lines.sort((a, b) => (a[0] >> 6) - (b[0] >> 6) || a[1] - b[1]);
+        if (g.type !== RINGS) order(g.lines, px, py);
         for (const r of g.lines) {
           S[1].v(r.length / 2);
           S[2].v(zag(r[0] - px));
@@ -379,15 +415,15 @@ var Y = (lat, z) => {
 var latOf = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) * 180 / Math.PI;
 var lonOf = (x, z) => x / 2 ** z * 360 - 180;
 function toLand(ring, lat, lon) {
-  let inside = false, best = Infinity;
+  let inside = false, best2 = Infinity;
   const kx = 111.2 * Math.cos(lat * Math.PI / 180), ky = 111.2;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [x1, y1] = ring[j], [x2, y2] = ring[i];
     if (y1 > lat !== y2 > lat && lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1) inside = !inside;
     const ax = (x1 - lon) * kx, ay = (y1 - lat) * ky, dx = (x2 - x1) * kx, dy = (y2 - y1) * ky, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+    best2 = Math.min(best2, Math.hypot(ax + t * dx, ay + t * dy));
   }
-  return inside ? 0 : best;
+  return inside ? 0 : best2;
 }
 function landCells(ring) {
   const out2 = [], la = ring.map((p) => p[1]), lo = ring.map((p) => p[0]), y0 = Y(Math.max(...la), 12) - 1, y1 = Y(Math.min(...la), 12) + 1, x0 = X(Math.min(...lo), 12) - 1, x1 = X(Math.max(...lo), 12) + 1, W = x1 - x0 + 1, hit = new Uint8Array(W * (y1 - y0 + 1)), lat = (y) => latOf(y + 0.5, 12), lon = (x) => lonOf(x + 0.5, 12);
@@ -462,6 +498,7 @@ function box(list) {
   return o;
 }
 var V2 = BASE.replace("v1/", "v2/");
+var ROOTS = ["nomad-karten/", "nomad-karten-2/", "nomad-karten-3/", "nomad-karten-4/"].map((x) => BASE.replace("nomad-karten/v1/", x));
 
 // node_modules/@mapbox/point-geometry/index.js
 function Point(x, y) {
@@ -1417,7 +1454,23 @@ function slim(buf, z = 14) {
 // tools/karten/build.ts
 var [, , src, out = "out", land = "de", part] = process.argv;
 var NET = process.env.TILES ?? "https://tiles.openfreemap.org/planet";
-var gz = (b) => new Uint8Array(gzipSync(new Uint8Array(b), { level: 9 }));
+var best = null;
+var gz = (b) => {
+  const u = new Uint8Array(b), z = new Uint8Array(gzipSync(u, { level: 9 }));
+  if (best === false || u.length < 2e3) return z;
+  const f = join2(tmpdir(), `n${process.pid}`);
+  try {
+    writeFileSync(f, u);
+    const o = new Uint8Array(execFileSync("libdeflate-gzip", ["-12", "-c", f], { maxBuffer: 1e9 }));
+    best = true;
+    return o.length < z.length && Buffer.compare(gunzipSync(o), u) === 0 ? o : z;
+  } catch (e) {
+    if (best) throw e;
+    best = false;
+    console.log("libdeflate fehlt, packe mit zlib");
+    return z;
+  }
+};
 var ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 var welt = JSON.parse(readFileSync(new URL("./welt.json", import.meta.url), "utf8"));
 var EXTRA = { ch: ["li"], it: ["sm", "va"], es: ["ad"], fr: ["mc"], gb: ["im"] };
@@ -1475,15 +1528,15 @@ var many = async (l, n, f) => {
 };
 var lowTile = async (k) => {
   const b = slim(await net(k), parseInt(k));
-  return [k, gz(encode([{ b, q: 1024, tol: 1.25 }]))];
+  return [k, gz(encode([{ b, q: 1024, tol: TOL.low }]))];
 };
 if (src === "verzeichnis") {
-  const size = (d) => existsSync(d) ? readdirSync(d, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(`${d}/${f.name}`) : statSync(`${d}/${f.name}`).size), 0) : 0, order = land === "de" ? [] : land.split(","), limit = Number(process.env.GRENZE ?? 96e7);
+  const size = (d) => existsSync(d) ? readdirSync(d, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(`${d}/${f.name}`) : statSync(`${d}/${f.name}`).size), 0) : 0, order2 = land === "de" ? [] : land.split(","), limit = Number(process.env.GRENZE ?? 96e7);
   if (process.env.HAUPT && !existsSync(`${out}/v1/index.json`)) throw new Error("Deutschland fehlt");
   const eu = existsSync(`${out}/v2/eu/teile.json`) ? JSON.parse(readFileSync(`${out}/v2/eu/teile.json`, "utf8")) : null;
   let sum = size(`${out}/v1`) + size(`${out}/v2/eu`);
   const lands = [];
-  for (const d of readdirSync(`${out}/v2`).filter((d2) => existsSync(`${out}/v2/${d2}/entry.json`)).sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99)) {
+  for (const d of readdirSync(`${out}/v2`).filter((d2) => existsSync(`${out}/v2/${d2}/entry.json`)).sort((a, b) => (order2.indexOf(a) + 99) % 99 - (order2.indexOf(b) + 99) % 99)) {
     const n = size(`${out}/v2/${d}`), e = JSON.parse(readFileSync(`${out}/v2/${d}/entry.json`, "utf8"));
     if (sum + n > limit) {
       console.log(`PASST NICHT: ${e.name}, ${n / 1e6} MB`);
@@ -1525,7 +1578,7 @@ if (src === "verzeichnis") {
     const q = t.filter((x) => parseInt(x[0]) === z);
     console.log("Stufe", z, q.length, Math.round(q.reduce((s, x) => s + x[1].length, 0) / 1024), "KB");
   }
-  writeFileSync(`${out}/teile.json`, JSON.stringify({ date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), n: ks.length, parts }));
+  writeFileSync(`${out}/teile.json`, JSON.stringify({ date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), b: Date.now().toString(36), n: ks.length, parts }));
 } else if (part) {
   const [i, n] = part.split("/").map(Number), db = new DatabaseSync(src, { readOnly: true }), get = db.prepare("select tile_data as d from tiles where zoom_level=? and tile_column=? and tile_row=?");
   const local = (k) => {
@@ -1554,7 +1607,7 @@ if (src === "verzeichnis") {
         if (j && b2.byteLength) for (const s of pois(b2, t[j])) spots.push([s.k, s.n, s.lat, s.lon]);
       });
       if (!raw.some((b2) => b2.byteLength)) empty++;
-      const b = encode(raw.map((r, j) => ({ b: slim(r, j ? 14 : 12), q: 1024, tol: j ? 1.1 : 1.25 }))), d = decodeAll(b);
+      const b = encode(raw.map((r, j) => ({ b: slim(r, j ? 14 : 12), q: 1024, tol: j ? TOL.fine : TOL.mid }))), d = decodeAll(b);
       for (let j = 0; j < 17; j++) if (!d[j]) throw new Error(`Feld ${c.k} nicht lesbar`);
       data[packOf(c.k).i - 2] = gz(b);
     }
@@ -1579,7 +1632,7 @@ if (src === "verzeichnis") {
   })));
   const base = box(await many(over(), 4, lowTile));
   writeFileSync(`${out}/base.bin`, base);
-  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 1, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), base: base.length, packs, ...de ? {} : { rings } };
+  const packs = Object.assign({}, ...rs.map((r) => r.res)), ix = { v: 1, date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), b: Date.now().toString(36), base: base.length, packs, ...de ? {} : { rings } };
   writeFileSync(`${out}/index.json`, JSON.stringify(ix));
   const mb = (f) => Math.round(Object.values(packs).reduce((s, l) => s + f(l), 0) / 1e5) / 10, sum = { pakete: Object.keys(packs).length, uebersichtMB: Math.round((mb((l) => l[0]) + base.length / 1e6) * 10) / 10, felderMB: mb((l) => l.slice(2).reduce((s, x) => s + x, 0)), randfelder: rs.reduce((s, r) => s + r.edges, 0), leer: rs.reduce((s, r) => s + r.empty, 0), minuten: Math.round((Date.now() - t0) / 6e3) / 10 };
   console.log(sum);
